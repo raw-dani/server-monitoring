@@ -9,13 +9,16 @@ Designed for CyberPanel/Ubuntu with zero performance impact:
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, List, Optional, Tuple
+import re
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import psutil
 
 from shsm.collectors.base import threshold_result
 from shsm.core.context import Context
 from shsm.core.findings import CheckStatus, CollectorOutput, Confidence, Severity
+from shsm.security.fail2ban import is_valid_ip
+from shsm.utils.redact import mask_ip
 
 SOURCE = "mail_queue"
 CATEGORY = "health"
@@ -47,7 +50,7 @@ def _count_dir_files(path: str, max_count: int = 50000) -> int:
     count = 0
     try:
         # Postfix deferred/active queues are 1-level or 2-level hashed (e.g., active/0/ABC)
-        for root, dirs, files in os.walk(path):
+        for _root, _dirs, files in os.walk(path):
             count += len(files)
             if count >= max_count:
                 return max_count
@@ -88,7 +91,7 @@ def get_postfix_queue_counts(ctx: Context) -> Tuple[int, Dict[str, int], str]:
                             total = int(parts[idx - 1])
                             return total, {"total": total}, "mailq"
             # If line not matched, count lines starting with queue id (hexadecimal ~10-12 chars)
-            queue_ids = [l for l in lines if l and l[0].isalnum() and not l.startswith("-")]
+            queue_ids = [ln for ln in lines if ln and ln[0].isalnum() and not ln.startswith("-")]
             return len(queue_ids), {"total": len(queue_ids)}, "mailq"
 
     return 0, {}, "none"
@@ -178,6 +181,188 @@ def check_outbound_spam_connections(ctx: Context) -> List[Dict[str, Any]]:
     return flagged
 
 
+_POSTFIX_SASL_FAIL = re.compile(r"\[([^\]]+)\]:\s+SASL\s+\S+\s+authentication failed", re.IGNORECASE)
+_POSTFIX_LOST_AUTH = re.compile(r"lost connection after AUTH from [^\[]*\[([^\]]+)\]", re.IGNORECASE)
+_POSTFIX_RELAY_DENY = re.compile(r"reject:\s+RCPT\s+from\s+[^\[]*\[([^\]]+)\]:.*Relay access denied", re.IGNORECASE)
+_DOVECOT_AUTH_FAIL = re.compile(
+    r"(?:imap|pop3|managesieve|submission)-login:.*auth failed.*?rip=([^\s,]+)",
+    re.IGNORECASE,
+)
+_DOVECOT_PAM_FAIL = re.compile(r"dovecot:.*auth-worker.*rhost=([^\s,]+)", re.IGNORECASE)
+_POSTFIX_SASL_SEND = re.compile(
+    r"client=[^\[]*\[([^\]]+)\],\s+sasl_method=\S+,\s+sasl_username=([^\s,]+)",
+    re.IGNORECASE,
+)
+
+
+def _normalize_mail_ip(raw: str) -> Optional[str]:
+    """Strip Postfix 'IPv6:' prefix and validate IP string."""
+    val = raw.strip()
+    if val.lower().startswith("ipv6:"):
+        val = val[5:].strip()
+    return val if is_valid_ip(val) else None
+
+
+def discover_mail_log(ctx: Context) -> Optional[str]:
+    """Return path to the first readable mail log configured on host."""
+    candidates = ctx.config.get("security.mail_log_candidates", ["/var/log/mail.log", "/var/log/maillog"])
+    for cand in candidates:
+        p = str(cand).strip()
+        if p and os.path.isfile(p) and os.access(p, os.R_OK):
+            return p
+    return None
+
+
+def parse_mail_auth_and_relay_lines(lines: List[str]) -> Dict[str, Any]:
+    """Parse Postfix/Dovecot log lines for SASL brute-force and outbound email blasting."""
+    auth_failures_by_ip: Dict[str, int] = {}
+    relay_denies_by_ip: Dict[str, int] = {}
+    sasl_sends_by_ip: Dict[str, int] = {}
+    sasl_sends_by_user: Dict[str, int] = {}
+    sasl_user_ips: Dict[str, Set[str]] = {}
+
+    for line in lines:
+        m_sasl_fail = _POSTFIX_SASL_FAIL.search(line) or _POSTFIX_LOST_AUTH.search(line)
+        if m_sasl_fail:
+            ip = _normalize_mail_ip(m_sasl_fail.group(1))
+            if ip:
+                auth_failures_by_ip[ip] = auth_failures_by_ip.get(ip, 0) + 1
+            continue
+
+        m_dov = _DOVECOT_AUTH_FAIL.search(line) or _DOVECOT_PAM_FAIL.search(line)
+        if m_dov:
+            ip = _normalize_mail_ip(m_dov.group(1))
+            if ip:
+                auth_failures_by_ip[ip] = auth_failures_by_ip.get(ip, 0) + 1
+            continue
+
+        m_relay = _POSTFIX_RELAY_DENY.search(line)
+        if m_relay:
+            ip = _normalize_mail_ip(m_relay.group(1))
+            if ip:
+                relay_denies_by_ip[ip] = relay_denies_by_ip.get(ip, 0) + 1
+            continue
+
+        m_send = _POSTFIX_SASL_SEND.search(line)
+        if m_send:
+            ip = _normalize_mail_ip(m_send.group(1))
+            user = m_send.group(2).strip().lower()
+            if ip and user:
+                sasl_sends_by_ip[ip] = sasl_sends_by_ip.get(ip, 0) + 1
+                sasl_sends_by_user[user] = sasl_sends_by_user.get(user, 0) + 1
+                sasl_user_ips.setdefault(user, set()).add(ip)
+
+    return {
+        "auth_failures_by_ip": auth_failures_by_ip,
+        "relay_denies_by_ip": relay_denies_by_ip,
+        "sasl_sends_by_ip": sasl_sends_by_ip,
+        "sasl_sends_by_user": sasl_sends_by_user,
+        "sasl_user_ips": sasl_user_ips,
+    }
+
+
+def _collect_mail_log_abuse(ctx: Context, out: CollectorOutput) -> None:
+    """Audit mail.log incrementally for SMTP SASL brute-force & compromised account blasting."""
+    out.scope("mail.smtp_abuse")
+    mail_log = discover_mail_log(ctx)
+    if not mail_log:
+        out.check("mail.smtp_abuse", "security", CheckStatus.NOT_APPLICABLE, "No readable mail log found", source=SOURCE)
+        return
+
+    now = ctx.now()
+    tail_res = ctx.tailer.read_new(mail_log, now, max_bytes=10 * 1024 * 1024)
+    stats = parse_mail_auth_and_relay_lines(tail_res.lines)
+
+    auth_fail_ip: Dict[str, int] = stats["auth_failures_by_ip"]
+    relay_deny_ip: Dict[str, int] = stats["relay_denies_by_ip"]
+    sasl_ip: Dict[str, int] = stats["sasl_sends_by_ip"]
+    sasl_user: Dict[str, int] = stats["sasl_sends_by_user"]
+    sasl_user_ips: Dict[str, Set[str]] = stats["sasl_user_ips"]
+
+    total_auth_fails = sum(auth_fail_ip.values())
+    total_sasl_sends = sum(sasl_ip.values())
+    out.metric("mail.smtp_auth_failures", float(total_auth_fails))
+    out.metric("mail.sasl_authenticated_sends", float(total_sasl_sends))
+
+    fail_thresh = max(2, int(ctx.config.get("security.smtp_auth_fail_threshold", 5)))
+    sasl_burst = max(5, int(ctx.config.get("security.smtp_sasl_burst_threshold", 30)))
+
+    abuse_found = False
+
+    # 1. SASL / Dovecot brute-force by IP
+    top_fail_ips = sorted(auth_fail_ip.items(), key=lambda x: x[1], reverse=True)
+    heavy_fails = [(ip, c) for ip, c in top_fail_ips if c >= fail_thresh]
+    if heavy_fails:
+        abuse_found = True
+        sample = ", ".join(f"{mask_ip(ip)} ({c}x)" for ip, c in heavy_fails[:5])
+        out.finding(
+            "mail.smtp_abuse",
+            "security",
+            Severity.HIGH,
+            Confidence.HIGH,
+            "SMTP/Mail SASL brute-force attack detected",
+            f"{len(heavy_fails)} IP(s) exceeded {fail_thresh} auth failures since last check (total {total_auth_fails}): {sample}.",
+            "Enable SHSM watch daemon (shsm-watch) or CSF LF_SMTPAUTH=5 and block offending IPs via 'shsm ban <IP> --iptables'.",
+            asset=mail_log,
+            source=SOURCE,
+            key=f"smtp_bruteforce:{heavy_fails[0][0]}",
+        )
+
+    # 2. Relay probing
+    heavy_relays = [(ip, c) for ip, c in sorted(relay_deny_ip.items(), key=lambda x: x[1], reverse=True) if c >= fail_thresh]
+    if heavy_relays:
+        abuse_found = True
+        sample = ", ".join(f"{mask_ip(ip)} ({c}x)" for ip, c in heavy_relays[:5])
+        out.finding(
+            "mail.smtp_abuse",
+            "security",
+            Severity.MEDIUM,
+            Confidence.HIGH,
+            "Repeated unauthorized SMTP relay probes",
+            f"External IPs probing open relay: {sample}.",
+            "Verify Postfix 'smtpd_relay_restrictions' rejects unauthenticated external relaying and keep CSF blocking abusers.",
+            asset=mail_log,
+            source=SOURCE,
+            key=f"smtp_relay:{heavy_relays[0][0]}",
+        )
+
+    # 3. Compromised hosting email account / SASL email blasting
+    blasting_users = [(u, c) for u, c in sorted(sasl_user.items(), key=lambda x: x[1], reverse=True) if c >= sasl_burst]
+    multi_ip_users = [(u, ips) for u, ips in sasl_user_ips.items() if len(ips) >= 3]
+    if blasting_users or multi_ip_users:
+        abuse_found = True
+        desc_parts = []
+        if blasting_users:
+            desc_parts.append("High send burst: " + ", ".join(f"{u} ({c} msgs)" for u, c in blasting_users[:5]))
+        if multi_ip_users:
+            desc_parts.append("Distributed multi-IP logins: " + ", ".join(f"{u} ({len(ips)} IPs)" for u, ips in multi_ip_users[:5]))
+        primary_user = (blasting_users[0][0] if blasting_users else multi_ip_users[0][0])
+        out.finding(
+            "mail.smtp_abuse",
+            "security",
+            Severity.CRITICAL,
+            Confidence.HIGH,
+            f"Suspected compromised email account blasting ({primary_user})",
+            "; ".join(desc_parts) + ".",
+            f"Immediately change password / suspend mailbox '{primary_user}', purge unauthorized deferred mail ('postsuper -d ALL deferred'), and enable Postfix per-user rate limits.",
+            asset=primary_user,
+            source=SOURCE,
+            key=f"sasl_blast:{primary_user}",
+        )
+
+    if blasting_users or heavy_fails:
+        status = CheckStatus.CRITICAL if blasting_users else CheckStatus.WARNING
+        summary = f"Mail abuse detected ({total_auth_fails} auth fails, {len(blasting_users)} SASL burst user(s))"
+    elif abuse_found:
+        status = CheckStatus.WARNING
+        summary = f"Suspicious mail activity detected ({len(multi_ip_users)} multi-IP SASL user(s), {sum(relay_deny_ip.values())} relay denies)"
+    else:
+        status = CheckStatus.PASS
+        summary = f"No SMTP SASL abuse or email blasting detected ({total_auth_fails} auth fails, {total_sasl_sends} SASL sends)"
+
+    out.check("mail.smtp_abuse", "security", status, summary, source=SOURCE)
+
+
 def collect(ctx: Context) -> CollectorOutput:
     """Collect mail queue metrics and audit outbound spam sockets."""
     out = CollectorOutput()
@@ -257,5 +442,8 @@ def collect(ctx: Context) -> CollectorOutput:
             "No unauthorized direct outbound SMTP connections detected",
             source=SOURCE,
         )
+
+    # 3. Postfix/Dovecot mail.log SASL brute-force & email blasting audit
+    _collect_mail_log_abuse(ctx, out)
 
     return out

@@ -297,6 +297,14 @@ security:
     - "127.0.0.1"
     - "::1"
 
+  # Anti-spam & SMTP SASL brute-force protection (watches Postfix/Dovecot mail.log)
+  mail_log_candidates:
+    - /var/log/mail.log
+    - /var/log/maillog
+  smtp_auth_auto_block: true          # Auto-ban external IPs doing SMTP/IMAP brute-force or email blasting
+  smtp_auth_fail_threshold: 5         # Auth/relay failures per IP before auto-ban
+  smtp_sasl_burst_threshold: 30       # Authenticated outbound messages burst before flagging/banning external sender IP
+
   # Whitelist IP admin yang diizinkan login sebagai root via SSH tanpa memicu alert CRITICAL
   root_login_whitelist:
     - "118.99.113.14"

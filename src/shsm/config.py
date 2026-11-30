@@ -309,6 +309,10 @@ DEFAULTS: Dict[str, Any] = {
         "emergency_load_per_cpu": 5.0,
         "ip_whitelist": ["127.0.0.1", "::1"],
         "server_public_ip": "",
+        "mail_log_candidates": ["/var/log/mail.log", "/var/log/maillog"],
+        "smtp_auth_auto_block": True,
+        "smtp_auth_fail_threshold": 5,
+        "smtp_sasl_burst_threshold": 30,
         "rbl_providers": [
             "zen.spamhaus.org",
             "b.barracudacentral.org",

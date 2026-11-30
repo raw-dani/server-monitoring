@@ -214,3 +214,24 @@ Jika server menggunakan CSF/LFD (misal di lingkungan CyberPanel):
 - **Port Khusus**: Pastikan port SSH kustom (misal 22891) selalu didaftarkan pada TCP_IN dan TCP_OUT di /etc/csf/csf.conf.
 - **IP Whitelist**: IP administrator wajib didaftarkan di /etc/csf/csf.allow dan /etc/csf/csf.ignore agar tidak ter-block otomatis oleh LFD.
 - **Daftar Blokir Manual / Script**: IP penyerang persisten dicatat di /etc/csf/csf.deny.
+
+---
+
+## 12. Proteksi Blasting Email & Brute-Force SMTP SASL
+
+Untuk menjaga reputasi IP server dari spam/blasting email melalui akun hosting yang bocor atau celah script web, SHSM melindungi dua lapisan sekaligus:
+
+1. **Deteksi & Auto-Ban Real-Time (`shsm-watch.service`)**:
+   - Memantau log mail (`/var/log/mail.log` / `/var/log/maillog`) secara incremental menggunakan cursor memori.
+   - Otomatis memblokir IP eksternal via firewall aktif (`csf` / `ipset` / `fail2ban` / `iptables`) apabila terdeteksi:
+     - **Brute-force login SMTP/IMAP/POP3 SASL** (`>= security.smtp_auth_fail_threshold`, default `5` kegagalan autentikasi per tick).
+     - **Relay probe berulang** (`Relay access denied`).
+     - **Blasting email lewat akun SASL** (`sasl_username` melebihi `security.smtp_sasl_burst_threshold`, default `30` pesan per tick, atau login terdistribusi dari `>= 3` IP berbeda).
+   - IP localhost (`127.0.0.1` webmail/Roundcube) dan whitelist (`security.ip_whitelist` / `csf.allow`) selalu dilindungi agar tidak terblokir.
+
+2. **Audit Periodik Antrean & Socket SMTP (`shsm collect mail`)**:
+   - Memeriksa ukuran antrean Postfix (`/var/spool/postfix` / `mailq`), memburu proses non-MTA (`lsphp`/PHP) yang membuka koneksi outbound langsung ke port `25/465/587`, dan membuat finding `CRITICAL` jika ditemukan akun email terkompromi (`sasl_username`) melakukan blasting agar admin segera mengganti password akun tersebut.
+
+3. **Hardening Pendukung yang Disarankan di CSF & Postfix**:
+   - Di `/etc/csf/csf.conf`, aktifkan `SMTP_BLOCK = "1"` dan `LF_SMTPAUTH = "5"` lalu jalankan `csf -r`.
+   - Di `/etc/postfix/main.cf`, aktifkan `smtpd_tls_auth_only = yes` serta `smtpd_client_message_rate_limit = 30` (dengan `anvil_rate_time_unit = 60s`).

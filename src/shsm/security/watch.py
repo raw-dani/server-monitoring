@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from shsm.collectors.ddos import analyze_tcp_connections
+from shsm.collectors.mail_queue import discover_mail_log, parse_mail_auth_and_relay_lines
 from shsm.collectors.openlitespeed import (
     _DEFAULT_BAD_BOTS,
     discover_active_access_logs,
@@ -190,6 +191,34 @@ def run_watch_tick(
             l7_off = find_l7_offenders(ctx, merged, burst_threshold=watch_burst)
             for ip, info in l7_off.items():
                 _ban(ip, ", ".join(info["reasons"]))
+
+    # 2b. Real-time Postfix/Dovecot mail.log inspection (SMTP SASL brute-force & email blasting)
+    if bool(ctx.config.get("security.smtp_auth_auto_block", True)):
+        mail_log_path = discover_mail_log(ctx)
+        if mail_log_path:
+            mail_lines = _read_new_lines_memory(mail_log_path, state)
+            if mail_lines:
+                m_stats = parse_mail_auth_and_relay_lines(mail_lines)
+                smtp_fail_thresh = max(2, int(ctx.config.get("security.smtp_auth_fail_threshold", 5)))
+                sasl_burst_thresh = max(5, int(ctx.config.get("security.smtp_sasl_burst_threshold", 30)))
+
+                for ip, cnt in m_stats["auth_failures_by_ip"].items():
+                    if cnt >= smtp_fail_thresh:
+                        _ban(ip, f"SMTP/Mail SASL brute-force ({cnt} failed auth)")
+
+                for ip, cnt in m_stats["relay_denies_by_ip"].items():
+                    if cnt >= smtp_fail_thresh:
+                        _ban(ip, f"SMTP relay abuse probe ({cnt} rejected)")
+
+                for ip, cnt in m_stats["sasl_sends_by_ip"].items():
+                    if cnt >= sasl_burst_thresh:
+                        _ban(ip, f"Outbound SMTP email blasting ({cnt} authenticated msgs)")
+
+                for user, total_cnt in m_stats["sasl_sends_by_user"].items():
+                    user_ips = m_stats["sasl_user_ips"].get(user, set())
+                    if total_cnt >= sasl_burst_thresh or len(user_ips) >= 3:
+                        for ip in user_ips:
+                            _ban(ip, f"Compromised SMTP account blasting ({user}: {total_cnt} msgs)")
 
     # 3. Emergency Circuit Breaker for sustained extreme CPU thrashing
     breaker_triggered = False
