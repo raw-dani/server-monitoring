@@ -176,6 +176,8 @@ sudo -u shsm shsm block-scanners --threshold 30 --dry-run
 sudo -u shsm shsm block-scanners --threshold 30 --dry-run --unblocked-only
 # Eksekusi blokir otomatis:
 sudo -u shsm shsm block-scanners --threshold 30
+
+sudo -u shsm shsm block-scanners --threshold 30 --unblocked-only
 ```
 
 ### Audit Reputasi IP Server pada DNSBL / RBL (Anti-Spam Blacklist)
