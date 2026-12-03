@@ -158,9 +158,12 @@ sudo -u shsm shsm block-scanners --threshold 10 --dry-run --unblocked-only
 
 # 3. Execute Instant Ban (Drops all unblocked IPs exceeding threshold directly in firewall/ipset/iptables)
 sudo -u shsm shsm block-scanners --threshold 10
+
+# 4. Execute Instant Ban including Layer-7 floods & XML-RPC probes (xmlrpc.php / //xmlrpc.php)
+sudo -u shsm shsm block-scanners --threshold 30 --include-l7 --unblocked-only --limit 500
 ```
 
-> **Catatan:** Nilai `--threshold` menentukan batas minimal jumlah request error untuk memicu pemblokiran (misal `--threshold 10` atau `--threshold 30`).
+> **Catatan:** Nilai `--threshold` menentukan batas minimal jumlah request error 404 untuk memicu pemblokiran (misal `--threshold 10` atau `--threshold 30`). Dengan `--include-l7` atau daemon `shsm-watch`, setiap IP eksternal non-whitelist yang mencoba mengakses `xmlrpc.php` / `//xmlrpc.php` akan otomatis diblokir pada percobaan pertama (`security.xmlrpc_auto_block: true`, `security.xmlrpc_threshold: 1`).
 
 ### B. Real-Time Inspection via Shell / AWK
 

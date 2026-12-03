@@ -304,6 +304,8 @@ security:
   smtp_auth_auto_block: true          # Auto-ban external IPs doing SMTP/IMAP brute-force or email blasting
   smtp_auth_fail_threshold: 5         # Auth/relay failures per IP before auto-ban
   smtp_sasl_burst_threshold: 30       # Authenticated outbound messages burst before flagging/banning external sender IP
+  xmlrpc_auto_block: true             # Auto-ban external IPs probing xmlrpc.php / //xmlrpc.php on first hit
+  xmlrpc_threshold: 1                 # Number of xmlrpc.php requests before auto-ban (default: 1)
 
   # Whitelist IP admin yang diizinkan login sebagai root via SSH tanpa memicu alert CRITICAL
   root_login_whitelist:

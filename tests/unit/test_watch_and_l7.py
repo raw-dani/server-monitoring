@@ -304,3 +304,33 @@ def test_scoring_not_applicable_optional_fail2ban_keeps_full_coverage():
     score, cov, _details = calculate_component_score("firewall_network", checks, [], now)
     assert score == 100.0
     assert cov == 100.0
+
+
+def test_xmlrpc_first_hit_autobans_in_watch_and_l7(tmp_path, test_db, sample_config):
+    log_p = tmp_path / "site.access_log"
+    log_p.write_text('"203.0.113.1 - - [03/Dec/2026:10:00:00 +0700] "GET / HTTP/2" 200 100 "-" "Mozilla""\n', encoding="utf-8")
+
+    sample_config.data["openlitespeed"]["access_log"] = str(tmp_path / "missing.log")
+    sample_config.data["openlitespeed"]["vhost_log_globs"] = [str(tmp_path / "*.access_log")]
+    sample_config.data["security"]["xmlrpc_auto_block"] = True
+    sample_config.data["security"]["xmlrpc_threshold"] = 1
+    ctx = Context(sample_config, test_db)
+    state = WatchState()
+
+    with patch("shsm.security.watch.analyze_tcp_connections", return_value=(5, 0, {}, [])), \
+         patch("shsm.security.watch.ban_ip_unified", return_value=(True, "ipset banned")) as mock_ban, \
+         patch("shsm.security.watch._get_load_per_cpu", return_value=0.2):
+        # Tick 1: initialize EOF cursor
+        run_watch_tick(ctx, state)
+        assert mock_ban.call_count == 0
+
+        # Tick 2: single POST //xmlrpc.php from external IP + 127.0.0.1 + Cloudflare proxy
+        with open(log_p, "a", encoding="utf-8") as fh:
+            fh.write('"185.19.40.144 - - [03/Dec/2026:10:00:05 +0700] "POST //xmlrpc.php HTTP/2" 403 1240 "-" "curl""\n')
+            fh.write('"127.0.0.1 - - [03/Dec/2026:10:00:06 +0700] "POST /xmlrpc.php HTTP/2" 403 1240 "-" "curl""\n')
+            fh.write('"104.16.12.34 - - [03/Dec/2026:10:00:07 +0700] "POST /xmlrpc.php HTTP/2" 403 1240 "-" "curl""\n')
+
+        res = run_watch_tick(ctx, state)
+        assert res["banned_ips"] == ["185.19.40.144"]
+        assert mock_ban.call_count == 1
+

@@ -187,6 +187,12 @@ def run_watch_tick(
                 if cnt >= thresh_404:
                     _ban(ip, f"404 scanner burst ({cnt} hits)")
 
+        if bool(ctx.config.get("security.xmlrpc_auto_block", True)):
+            xmlrpc_thresh = max(1, int(ctx.config.get("security.xmlrpc_threshold", 1)))
+            for ip, cnt in merged.get("ip_xmlrpc_counts", {}).items():
+                if cnt >= xmlrpc_thresh:
+                    _ban(ip, f"XML-RPC probe ({cnt} hits)")
+
         if bool(ctx.config.get("security.l7_flood_auto_block", True)):
             l7_off = find_l7_offenders(ctx, merged, burst_threshold=watch_burst)
             for ip, info in l7_off.items():

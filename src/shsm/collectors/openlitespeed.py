@@ -45,6 +45,7 @@ _EXPLOIT_HINTS = ("php", "phtml", "pht", "data:", "c99", "r57", "b374k", "wso", 
 _HIGH_COST_URI_PATTERN = re.compile(
     r"(?i)(?:/wp-login\.php|/xmlrpc\.php|/wp-json/|/wp-admin/admin-ajax\.php)"
 )
+_XMLRPC_URI_PATTERN = re.compile(r"(?i)(?:^|/)xmlrpc\.php(?:\?|$)")
 _STATIC_EXT_PATTERN = re.compile(
     r"(?i)\.(?:css|js|jpg|jpeg|png|gif|webp|avif|svg|ico|woff2?|ttf|eot|map)(?:\?.*)?$"
 )
@@ -97,6 +98,7 @@ def parse_access_lines(
     ip_dynamic_counts: Dict[str, int] = {}
     ip_auth_err_counts: Dict[str, int] = {}
     ip_high_cost_counts: Dict[str, int] = {}
+    ip_xmlrpc_counts: Dict[str, int] = {}
     ip_bad_bot_counts: Dict[str, int] = {}
 
     bot_tokens = tuple(
@@ -143,6 +145,9 @@ def parse_access_lines(
             if _HIGH_COST_URI_PATTERN.search(path) or (method == "POST" and not is_static):
                 ip_high_cost_counts[ip] = ip_high_cost_counts.get(ip, 0) + 1
 
+            if _XMLRPC_URI_PATTERN.search(path):
+                ip_xmlrpc_counts[ip] = ip_xmlrpc_counts.get(ip, 0) + 1
+
             if bot_tokens and ua and any(tok in ua for tok in bot_tokens):
                 ip_bad_bot_counts[ip] = ip_bad_bot_counts.get(ip, 0) + 1
 
@@ -160,6 +165,7 @@ def parse_access_lines(
         "ip_dynamic_counts": ip_dynamic_counts,
         "ip_auth_err_counts": ip_auth_err_counts,
         "ip_high_cost_counts": ip_high_cost_counts,
+        "ip_xmlrpc_counts": ip_xmlrpc_counts,
         "ip_bad_bot_counts": ip_bad_bot_counts,
     }
 
@@ -176,6 +182,7 @@ def merge_access_stats(acc_list: List[Dict[str, Any]]) -> Dict[str, Any]:
         "ip_dynamic_counts": {},
         "ip_auth_err_counts": {},
         "ip_high_cost_counts": {},
+        "ip_xmlrpc_counts": {},
         "ip_bad_bot_counts": {},
     }
     for acc in acc_list:
@@ -187,7 +194,7 @@ def merge_access_stats(acc_list: List[Dict[str, Any]]) -> Dict[str, Any]:
         merged["suspicious"].extend(acc.get("suspicious", []))
         for map_key in (
             "ip_404_counts", "ip_dynamic_counts", "ip_auth_err_counts",
-            "ip_high_cost_counts", "ip_bad_bot_counts",
+            "ip_high_cost_counts", "ip_xmlrpc_counts", "ip_bad_bot_counts",
         ):
             dst = merged[map_key]
             for ip, cnt in acc.get(map_key, {}).items():
@@ -280,6 +287,12 @@ def find_l7_offenders(
         for ip, cnt in acc_info.get("ip_bad_bot_counts", {}).items():
             if cnt >= 3:
                 _record(ip, f"Blocked bot scraper ({cnt} hits)", cnt)
+
+    if bool(ctx.config.get("security.xmlrpc_auto_block", True)):
+        xmlrpc_lim = max(1, int(ctx.config.get("security.xmlrpc_threshold", 1)))
+        for ip, cnt in acc_info.get("ip_xmlrpc_counts", {}).items():
+            if cnt >= xmlrpc_lim:
+                _record(ip, f"XML-RPC probe ({cnt} hits)", cnt)
 
     return offenders
 

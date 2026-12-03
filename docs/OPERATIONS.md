@@ -178,6 +178,12 @@ sudo -u shsm shsm block-scanners --threshold 30 --dry-run --unblocked-only
 sudo -u shsm shsm block-scanners --threshold 30
 
 sudo -u shsm shsm block-scanners --threshold 30 --unblocked-only
+
+# Preview dulu (hanya yang belum diblok) Scan & blokir 404 + L7 (xmlrpc.php, wp-login.php, POST flood)
+sudo -u shsm shsm block-scanners --threshold 30 --include-l7 --dry-run --unblocked-only
+
+# Eksekusi blokir (tambahkan --limit besar jika IP baru > 50)
+sudo -u shsm shsm block-scanners --threshold 30 --include-l7 --unblocked-only --limit 500
 ```
 
 ### Audit Reputasi IP Server pada DNSBL / RBL (Anti-Spam Blacklist)
