@@ -294,10 +294,10 @@ DEFAULTS: Dict[str, Any] = {
         "ddos_ban_ttl_seconds": 3600,   # Temporary ban duration for CSF/ipset (1 hour)
         "ipset_enabled": True,          # Prefer O(1) ipset hash:ip when available
         "l7_flood_auto_block": True,    # Auto-ban HTTP burst / high-cost / bad-bot offenders
-        "l7_burst_threshold": 150,      # Max total requests per IP per log check window
+        "l7_burst_threshold": 300,      # Max total requests per IP per log check window
         "l7_watch_burst_threshold": 50, # Max requests per IP within real-time watch tick (10-15s)
-        "l7_high_cost_threshold": 20,   # Max wp-login/xmlrpc/wp-json/admin-ajax hits per IP per window
-        "l7_auth_error_threshold": 30,  # Max 401/403/503 hits per IP per window
+        "l7_high_cost_threshold": 80,   # Max wp-login/xmlrpc/wp-json/admin-ajax hits per IP per window
+        "l7_auth_error_threshold": 40,  # Max 401/403/503 hits per IP per window
         "xmlrpc_auto_block": True,      # Auto-ban external IPs probing xmlrpc.php on first hit
         "xmlrpc_threshold": 1,          # Number of xmlrpc.php hits before auto-ban (default: 1)
         "bad_bot_auto_block": True,

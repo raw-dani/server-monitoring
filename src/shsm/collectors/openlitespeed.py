@@ -252,9 +252,9 @@ def find_l7_offenders(
 ) -> Dict[str, Dict[str, Any]]:
     """Evaluate parsed access metrics against L7 flood, high-cost, auth-error, and bad-bot thresholds."""
     wl = get_protected_whitelist(ctx)
-    burst_lim = int(ctx.config.get("security.l7_burst_threshold", 150)) if burst_threshold is None else burst_threshold
-    high_cost_lim = int(ctx.config.get("security.l7_high_cost_threshold", 20))
-    auth_err_lim = int(ctx.config.get("security.l7_auth_error_threshold", 30))
+    burst_lim = int(ctx.config.get("security.l7_burst_threshold", 300)) if burst_threshold is None else burst_threshold
+    high_cost_lim = int(ctx.config.get("security.l7_high_cost_threshold", 80))
+    auth_err_lim = int(ctx.config.get("security.l7_auth_error_threshold", 40))
     check_bots = bool(ctx.config.get("security.bad_bot_auto_block", True))
 
     offenders: Dict[str, Dict[str, Any]] = {}
