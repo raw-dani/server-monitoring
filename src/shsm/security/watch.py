@@ -38,6 +38,7 @@ class WatchState:
 
     log_cursors: Dict[str, Tuple[int, int]] = field(default_factory=dict)  # path -> (inode, offset)
     recent_bans: Dict[str, float] = field(default_factory=dict)  # ip -> monotonic expiry timestamp
+    offense_counts: Dict[str, int] = field(default_factory=dict)  # ip -> escalating ban count
     consecutive_emergency_ticks: int = 0
     last_breaker_ts: float = 0.0
     last_discovery_ts: float = 0.0
@@ -58,6 +59,18 @@ class WatchState:
             for k in expired:
                 self.recent_bans.pop(k, None)
         self.recent_bans[ip] = now_mono + max(60, ttl_seconds)
+
+    def next_ban_ttl(self, ip: str, base_ttl: int) -> Tuple[int, int]:
+        """Return (offense_number, ttl_seconds) with cPHulk-style escalation."""
+        if len(self.offense_counts) > 4096:
+            self.offense_counts.clear()
+        count = self.offense_counts.get(ip, 0) + 1
+        self.offense_counts[ip] = count
+        if count == 1:
+            return count, min(base_ttl, 900)
+        if count == 2:
+            return count, base_ttl
+        return count, max(base_ttl, 86400)
 
 
 def _read_new_lines_memory(
@@ -136,19 +149,21 @@ def run_watch_tick(
             return
         if is_protected_ip(ctx, ip)[0]:
             return
+        offense_num, eff_ttl = state.next_ban_ttl(ip, ttl)
+        eff_reason = f"{reason} [offense #{offense_num}, ttl={eff_ttl}s]"
         if dry_run:
-            actions.append(f"[DRY-RUN] Would ban {ip} ({reason})")
-            state.mark_banned(ip, ttl, now_mono)
+            actions.append(f"[DRY-RUN] Would ban {ip} ({eff_reason})")
+            state.mark_banned(ip, eff_ttl, now_mono)
             banned_ips.append(ip)
             return
-        ok, msg = ban_ip_unified(ctx, ip, use_iptables=True, ttl_seconds=ttl, reason=reason)
+        ok, msg = ban_ip_unified(ctx, ip, use_iptables=True, ttl_seconds=eff_ttl, reason=eff_reason)
         if ok:
-            state.mark_banned(ip, ttl, now_mono)
+            state.mark_banned(ip, eff_ttl, now_mono)
             banned_ips.append(ip)
-            actions.append(f"Banned {ip}: {reason} -> {msg}")
-            log.warning("SHSM Watch auto-banned %s (%s): %s", ip, reason, msg)
+            actions.append(f"Banned {ip}: {eff_reason} -> {msg}")
+            log.warning("SHSM Watch auto-banned %s (%s): %s", ip, eff_reason, msg)
             if bool(ctx.config.get("security.cloudflare_enabled", False)):
-                ban_ip_cloudflare(ctx, ip, reason=reason)
+                ban_ip_cloudflare(ctx, ip, reason=eff_reason)
 
     # 1. Layer-4 TCP socket inspection (kernel memory only)
     if bool(ctx.config.get("security.ddos_auto_block", True)):
