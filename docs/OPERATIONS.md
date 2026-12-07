@@ -198,6 +198,18 @@ Memeriksa apakah batas koneksi per klien (`perClientConnLimit`), masa ban (`banP
 sudo -u shsm shsm security ols-ddos
 ```
 
+### Simulasi & Pengujian Daemon Real-Time Anti-DDoS (`watch --once --dry-run`)
+Menjalankan **1 siklus (tick) pemeriksaan** dari daemon `shsm-watch` dalam **mode simulasi** lalu langsung keluar (`--once`), **tanpa mengeksekusi ban ke firewall maupun `killall -9 lsphp`** (`--dry-run`):
+```bash
+# Uji cepat 1 siklus proteksi real-time (Layer-4 TCP flood, L7/XML-RPC log, mail.log, & load/CPU)
+sudo -u shsm shsm watch --once --dry-run
+
+# Memantau log eksekusi daemon shsm-watch yang berjalan terus-menerus
+systemctl status shsm-watch.service --no-pager
+journalctl -u shsm-watch.service -n 50 --no-pager
+```
+> **Catatan:** Pada pemanggilan `--once`, pengecekan **Layer-4 TCP socket** dan **load/CPU circuit breaker** langsung dievaluasi saat itu juga, sedangkan pembacaan log (`access_log` / `mail.log`) pada tick pertama menginisialisasi cursor di akhir file (tidak memutar ulang log lama) untuk memantau request baru yang masuk secara real-time pada daemon `shsm-watch.service`.
+
 ---
 
 ## 5. Manajemen Temuan Masalah (Findings)

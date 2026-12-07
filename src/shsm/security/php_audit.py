@@ -158,9 +158,12 @@ def collect(ctx: Context) -> CollectorOutput:
     """Audit PHP versions, CVE-2026-109618/109619 exposure, and hardening."""
     out = CollectorOutput()
 
-    # 1. Discover all PHP installations (system + OpenLiteSpeed/CyberPanel lsphp)
+    # 1. Discover all PHP installations (system + CyberPanel lsphp + cPanel ea-php / alt-php)
+    import glob as _glob
+
     php_candidates = [
         "php",
+        "/usr/local/lsws/lsphp84/bin/php",
         "/usr/local/lsws/lsphp83/bin/php",
         "/usr/local/lsws/lsphp82/bin/php",
         "/usr/local/lsws/lsphp81/bin/php",
@@ -168,6 +171,11 @@ def collect(ctx: Context) -> CollectorOutput:
         "/usr/local/lsws/lsphp74/bin/php",
         "/usr/bin/php",
     ]
+    for pattern in (
+        "/opt/cpanel/ea-php*/root/usr/bin/php",
+        "/opt/alt/php*/usr/bin/php",
+    ):
+        php_candidates.extend(sorted(_glob.glob(pattern)))
 
     checked_binaries: Set[str] = set()
     found_any_php = False

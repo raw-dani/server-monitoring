@@ -148,8 +148,10 @@ DEFAULTS: Dict[str, Any] = {
     "services": {
         # role -> {units: [explicit unit names], patterns: [discovery patterns], required: bool}
         "roles": {
-            "openlitespeed": {"patterns": ["lshttpd", "lsws", "openlitespeed"], "units": [], "required": True},
+            "openlitespeed": {"patterns": ["lshttpd", "lsws", "openlitespeed"], "units": [], "required": False},
+            "apache": {"patterns": ["httpd", "apache2"], "units": [], "required": False},
             "cyberpanel": {"patterns": ["lscpd", "cyberpanel"], "units": [], "required": False},
+            "cpanel": {"patterns": ["cpsrvd", "cpanel"], "units": [], "required": False},
             "mariadb": {"patterns": ["mariadb", "mysql", "mysqld"], "units": [], "required": True},
             "redis": {"patterns": ["redis-server", "redis"], "units": [], "required": False},
             "ssh": {"patterns": ["ssh", "sshd"], "units": [], "required": True},
@@ -167,7 +169,11 @@ DEFAULTS: Dict[str, Any] = {
         "vhost_conf_dir": "/usr/local/lsws/conf/vhosts",
         "error_log": "/usr/local/lsws/logs/error.log",
         "access_log": "/usr/local/lsws/logs/access.log",
-        "vhost_log_globs": ["/home/*/logs/*.access_log", "/home/*/logs/*.error_log"],
+        "vhost_log_globs": [
+            "/home/*/logs/*.access_log",
+            "/home/*/logs/*.error_log",
+            "/etc/apache2/logs/domlogs/*/*",
+        ],
         "scan_vhost_logs": True,
         "vhost_active_window_seconds": 300,
         "max_vhost_logs": 200,
@@ -311,7 +317,7 @@ DEFAULTS: Dict[str, Any] = {
         "emergency_load_per_cpu": 5.0,
         "ip_whitelist": ["127.0.0.1", "::1"],
         "server_public_ip": "",
-        "mail_log_candidates": ["/var/log/mail.log", "/var/log/maillog"],
+        "mail_log_candidates": ["/var/log/mail.log", "/var/log/maillog", "/var/log/exim_mainlog", "/var/log/exim/mainlog"],
         "smtp_auth_auto_block": True,
         "smtp_auth_fail_threshold": 5,
         "smtp_sasl_burst_threshold": 30,

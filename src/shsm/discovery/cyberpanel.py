@@ -374,8 +374,51 @@ def discover_from_home_directories(
     return results
 
 
+def discover_from_cpanel_userdatadomains(
+    userdata_path: str = "/etc/userdatadomains",
+    ignore_suspended: bool = True,
+    ignore_mail: bool = True,
+) -> List[Dict[str, Any]]:
+    """Discover websites and Linux owners from cPanel /etc/userdatadomains."""
+    if not os.path.isfile(userdata_path) or not os.access(userdata_path, os.R_OK):
+        return []
+
+    results: List[Dict[str, Any]] = []
+    seen = set()
+    try:
+        with open(userdata_path, encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line or line.startswith("#") or ":" not in line:
+                    continue
+                raw_dom, rest = line.split(":", 1)
+                dom = normalize_domain(raw_dom.strip())
+                if not dom or dom in seen or should_ignore_domain(dom, ignore_suspended, ignore_mail):
+                    continue
+                fields = [f.strip() for f in rest.split("==")]
+                if len(fields) < 5:
+                    continue
+                owner = fields[0] or "nobody"
+                group = fields[1] or owner
+                doc_root = fields[4]
+                if not doc_root.startswith("/"):
+                    continue
+                seen.add(dom)
+                results.append({
+                    "domain": dom,
+                    "doc_root": doc_root,
+                    "owner": owner,
+                    "group": group,
+                    "source": "cpanel_userdatadomains",
+                })
+    except OSError:
+        return []
+
+    return results
+
+
 def discover_websites(ctx: Context) -> List[Dict[str, Any]]:
-    """Aggregate websites from CyberPanel MariaDB, SQLite, OpenLiteSpeed config, and /home."""
+    """Aggregate websites from CyberPanel, cPanel (/etc/userdatadomains), LSWS config, and /home."""
     discovered: Dict[str, Dict[str, Any]] = {}
 
     ignore_suspended = not ctx.config.get("websites.include_suspended", False)
@@ -384,6 +427,12 @@ def discover_websites(ctx: Context) -> List[Dict[str, Any]]:
     # 1. Authoritative: CyberPanel MariaDB
     for site in discover_from_cyberpanel_mariadb(ctx, ignore_suspended=ignore_suspended, ignore_mail=ignore_mail):
         discovered[site["domain"]] = site
+
+    # 1b. Authoritative for cPanel/WHM: /etc/userdatadomains
+    for site in discover_from_cpanel_userdatadomains(ignore_suspended=ignore_suspended, ignore_mail=ignore_mail):
+        dom = site["domain"]
+        if dom not in discovered:
+            discovered[dom] = site
 
     # 2. CyberPanel SQLite database fallback
     for site in discover_from_cyberpanel_db(ignore_suspended=ignore_suspended, ignore_mail=ignore_mail):

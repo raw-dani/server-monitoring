@@ -255,13 +255,20 @@ def run_watch_tick(
             state.consecutive_emergency_ticks = 0
             breaker_triggered = True
             if dry_run:
-                actions.append(f"[DRY-RUN] Emergency breaker would reset hung lsphp (load/cpu={load_per_cpu:.2f})")
+                actions.append(f"[DRY-RUN] Emergency breaker would reset hung PHP workers (load/cpu={load_per_cpu:.2f})")
             else:
-                kill_bin = ctx.runner.which("killall") or ctx.runner.which("/usr/bin/killall") or "/usr/bin/killall"
-                res = _run_with_sudo_fallback(ctx, [kill_bin, "-9", "lsphp"], timeout=5)
-                if res.ok:
-                    actions.append(f"Emergency breaker cleared hung lsphp workers (load/cpu={load_per_cpu:.2f})")
-                    log.error("SHSM emergency circuit breaker killed hung lsphp (load/cpu=%.2f)", load_per_cpu)
+                from shsm.core.platform import detect_web_server
+
+                ws = detect_web_server(ctx)
+                if ws not in ("apache", "nginx"):
+                    kill_bin = ctx.runner.which("killall") or ctx.runner.which("/usr/bin/killall") or "/usr/bin/killall"
+                    res = _run_with_sudo_fallback(ctx, [kill_bin, "-9", "lsphp"], timeout=5)
+                    if res.ok:
+                        actions.append(f"Emergency breaker cleared hung lsphp workers (load/cpu={load_per_cpu:.2f})")
+                        log.error("SHSM emergency circuit breaker killed hung lsphp (load/cpu=%.2f)", load_per_cpu)
+                else:
+                    actions.append(f"Emergency breaker threshold reached on {ws} (load/cpu={load_per_cpu:.2f})")
+                    log.error("SHSM emergency circuit breaker triggered on %s (load/cpu=%.2f)", ws, load_per_cpu)
 
     # Adaptive sleep: tighten to 5s during high load or active attack, relax to configured interval when idle
     base_interval = max(3, int(ctx.config.get("security.watch_interval_seconds", 10)))

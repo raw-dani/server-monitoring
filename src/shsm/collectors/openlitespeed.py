@@ -225,6 +225,8 @@ def discover_active_access_logs(ctx: Context, active_window_seconds: Optional[in
         if "error" in str(pattern).lower():
             continue
         for p in glob.glob(str(pattern)):
+            if p.endswith("-bytes_log"):
+                continue
             abs_p = os.path.abspath(p)
             if abs_p in seen:
                 continue

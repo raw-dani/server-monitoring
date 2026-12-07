@@ -97,6 +97,22 @@ def get_postfix_queue_counts(ctx: Context) -> Tuple[int, Dict[str, int], str]:
     return 0, {}, "none"
 
 
+def get_exim_queue_counts(ctx: Context) -> Tuple[int, Dict[str, int], str]:
+    """Retrieve Exim mail queue count via 'exim -bpc' or /var/spool/exim/input."""
+    exim_bin = ctx.runner.which("exim") or ctx.runner.which("/usr/sbin/exim")
+    if exim_bin:
+        res = ctx.runner.run([exim_bin, "-bpc"], timeout=5)
+        if res.ok and res.stdout.strip().isdigit():
+            cnt = int(res.stdout.strip())
+            return cnt, {"total": cnt}, "exim"
+    exim_spool = "/var/spool/exim/input"
+    if os.path.isdir(exim_spool) and os.access(exim_spool, os.R_OK):
+        # Each queued Exim message has 2 files (-H and -D)
+        cnt = _count_dir_files(exim_spool) // 2
+        return cnt, {"total": cnt}, "exim_spool"
+    return 0, {}, "none"
+
+
 def get_top_queue_senders(ctx: Context, limit: int = 5) -> List[Tuple[str, int]]:
     """Inspect top sender envelopes from mailq when queue is backed up."""
     mailq_bin = ctx.runner.which("mailq") or ctx.runner.which("postqueue")
@@ -193,6 +209,12 @@ _POSTFIX_SASL_SEND = re.compile(
     r"client=[^\[]*\[([^\]]+)\],\s+sasl_method=\S+,\s+sasl_username=([^\s,]+)",
     re.IGNORECASE,
 )
+_EXIM_AUTH_FAIL = re.compile(r"authenticator failed for .*?\[([^\]]+)\]", re.IGNORECASE)
+_EXIM_RELAY_DENY = re.compile(r"H=.*?\[([^\]]+)\].*relay not permitted", re.IGNORECASE)
+_EXIM_SASL_SEND = re.compile(
+    r"<= \S+ .*?H=[^\[]*\[([^\]]+)\].*?A=(?:dovecot_login|dovecot_plain|login|plain):([^\s]+)",
+    re.IGNORECASE,
+)
 
 
 def _normalize_mail_ip(raw: str) -> Optional[str]:
@@ -205,7 +227,10 @@ def _normalize_mail_ip(raw: str) -> Optional[str]:
 
 def discover_mail_log(ctx: Context) -> Optional[str]:
     """Return path to the first readable mail log configured on host."""
-    candidates = ctx.config.get("security.mail_log_candidates", ["/var/log/mail.log", "/var/log/maillog"])
+    candidates = ctx.config.get(
+        "security.mail_log_candidates",
+        ["/var/log/mail.log", "/var/log/maillog", "/var/log/exim_mainlog", "/var/log/exim/mainlog"],
+    )
     for cand in candidates:
         p = str(cand).strip()
         if p and os.path.isfile(p) and os.access(p, os.R_OK):
@@ -214,7 +239,7 @@ def discover_mail_log(ctx: Context) -> Optional[str]:
 
 
 def parse_mail_auth_and_relay_lines(lines: List[str]) -> Dict[str, Any]:
-    """Parse Postfix/Dovecot log lines for SASL brute-force and outbound email blasting."""
+    """Parse Postfix, Dovecot, and Exim log lines for SASL brute-force and outbound email blasting."""
     auth_failures_by_ip: Dict[str, int] = {}
     relay_denies_by_ip: Dict[str, int] = {}
     sasl_sends_by_ip: Dict[str, int] = {}
@@ -222,7 +247,7 @@ def parse_mail_auth_and_relay_lines(lines: List[str]) -> Dict[str, Any]:
     sasl_user_ips: Dict[str, Set[str]] = {}
 
     for line in lines:
-        m_sasl_fail = _POSTFIX_SASL_FAIL.search(line) or _POSTFIX_LOST_AUTH.search(line)
+        m_sasl_fail = _POSTFIX_SASL_FAIL.search(line) or _POSTFIX_LOST_AUTH.search(line) or _EXIM_AUTH_FAIL.search(line)
         if m_sasl_fail:
             ip = _normalize_mail_ip(m_sasl_fail.group(1))
             if ip:
@@ -236,14 +261,14 @@ def parse_mail_auth_and_relay_lines(lines: List[str]) -> Dict[str, Any]:
                 auth_failures_by_ip[ip] = auth_failures_by_ip.get(ip, 0) + 1
             continue
 
-        m_relay = _POSTFIX_RELAY_DENY.search(line)
+        m_relay = _POSTFIX_RELAY_DENY.search(line) or _EXIM_RELAY_DENY.search(line)
         if m_relay:
             ip = _normalize_mail_ip(m_relay.group(1))
             if ip:
                 relay_denies_by_ip[ip] = relay_denies_by_ip.get(ip, 0) + 1
             continue
 
-        m_send = _POSTFIX_SASL_SEND.search(line)
+        m_send = _POSTFIX_SASL_SEND.search(line) or _EXIM_SASL_SEND.search(line)
         if m_send:
             ip = _normalize_mail_ip(m_send.group(1))
             user = m_send.group(2).strip().lower()
@@ -372,6 +397,11 @@ def collect(ctx: Context) -> CollectorOutput:
     crit_thresh = float(ctx.config.get("thresholds.mail_queue_critical", 500))
 
     queue_total, breakdown, method = get_postfix_queue_counts(ctx)
+    mta_asset = "postfix"
+    if method == "none":
+        queue_total, breakdown, method = get_exim_queue_counts(ctx)
+        if method != "none":
+            mta_asset = "exim"
     out.metric("mail.queue_size", float(queue_total))
     for qname, qcnt in breakdown.items():
         out.metric(f"mail.queue.{qname}", float(qcnt))
@@ -393,7 +423,7 @@ def collect(ctx: Context) -> CollectorOutput:
         out,
         check_id="mail.queue",
         category="health",
-        asset="postfix",
+        asset=mta_asset,
         value=float(queue_total),
         warning=warn_thresh,
         critical=crit_thresh,
