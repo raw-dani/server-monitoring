@@ -307,6 +307,14 @@ security:
   xmlrpc_auto_block: true             # Auto-ban external IPs probing xmlrpc.php / //xmlrpc.php on first hit
   xmlrpc_threshold: 1                 # Number of xmlrpc.php requests before auto-ban (default: 1)
 
+  # Cloudflare WAF Access Rules auto-ban integration (optional)
+  protect_cloudflare_ips: true        # Never ban Cloudflare edge proxy IPs locally
+  cloudflare_enabled: false
+  cloudflare_account_id: ""           # Recommended for multi-domain: bans IP across ALL domains in this account
+  cloudflare_zone_id: ""              # Optional single Zone ID
+  cloudflare_zone_ids: []             # Optional list of multiple Zone IDs
+  cloudflare_token_file: /etc/shsm/secrets/cloudflare_token
+
   # Whitelist IP admin yang diizinkan login sebagai root via SSH tanpa memicu alert CRITICAL
   root_login_whitelist:
     - "118.99.113.14"

@@ -616,26 +616,64 @@ def _ban_via_firewalld(ctx: Context, clean_ip: str, ttl_seconds: int) -> Tuple[b
 
 
 def ban_ip_cloudflare(ctx: Context, clean_ip: str, reason: str = "SHSM Auto-Block") -> Tuple[bool, str]:
-    """Push IP block rule to Cloudflare WAF Access Rules if enabled and configured."""
+    """Push IP block rule to Cloudflare WAF Access Rules (account-wide and/or multi-zone)."""
     if not bool(ctx.config.get("security.cloudflare_enabled", False)):
         return False, "cloudflare integration disabled"
-    zone_id = str(ctx.config.get("security.cloudflare_zone_id", "")).strip()
+
     token = ctx.config.secret("cloudflare_token")
-    if not zone_id or not token:
-        return False, "cloudflare zone_id or token missing"
+    if not token:
+        return False, "cloudflare token missing"
+
+    account_id = str(ctx.config.get("security.cloudflare_account_id", "")).strip()
+    zone_ids: List[str] = []
+    single_zone = str(ctx.config.get("security.cloudflare_zone_id", "")).strip()
+    if single_zone:
+        zone_ids.append(single_zone)
+    raw_zones = ctx.config.get("security.cloudflare_zone_ids", [])
+    if isinstance(raw_zones, list):
+        for z in raw_zones:
+            zs = str(z).strip()
+            if zs and zs not in zone_ids:
+                zone_ids.append(zs)
+
+    targets: List[Tuple[str, str]] = []
+    if account_id:
+        targets.append((
+            f"account:{account_id}",
+            f"https://api.cloudflare.com/client/v4/accounts/{account_id}/firewall/access_rules/rules",
+        ))
+    for zid in zone_ids:
+        targets.append((
+            f"zone:{zid}",
+            f"https://api.cloudflare.com/client/v4/zones/{zid}/firewall/access_rules/rules",
+        ))
+
+    if not targets:
+        return False, "cloudflare account_id or zone_id(s) missing"
+
     try:
         import requests
-        resp = requests.post(
-            f"https://api.cloudflare.com/client/v4/zones/{zone_id}/firewall/access_rules/rules",
-            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-            json={"mode": "block", "configuration": {"target": "ip", "value": clean_ip}, "notes": reason[:120]},
-            timeout=5,
-        )
-        if resp.status_code in (200, 201):
-            return True, f"Cloudflare WAF blocked {clean_ip}"
-        return False, f"Cloudflare API HTTP {resp.status_code}"
-    except Exception as exc:
-        return False, f"Cloudflare API error: {exc}"
+    except ImportError as exc:
+        return False, f"requests library missing: {exc}"
+
+    ok_targets: List[str] = []
+    errors: List[str] = []
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    payload = {"mode": "block", "configuration": {"target": "ip", "value": clean_ip}, "notes": reason[:120]}
+
+    for label, url in targets:
+        try:
+            resp = requests.post(url, headers=headers, json=payload, timeout=5)
+            if resp.status_code in (200, 201):
+                ok_targets.append(label)
+            else:
+                errors.append(f"{label}=HTTP {resp.status_code}")
+        except Exception as exc:
+            errors.append(f"{label}={exc}")
+
+    if ok_targets:
+        return True, f"Cloudflare WAF blocked {clean_ip} ({', '.join(ok_targets)})"
+    return False, f"Cloudflare API failed: {'; '.join(errors)}"
 
 
 def ban_ip_unified(

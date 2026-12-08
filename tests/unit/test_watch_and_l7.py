@@ -334,3 +334,48 @@ def test_xmlrpc_first_hit_autobans_in_watch_and_l7(tmp_path, test_db, sample_con
         assert res["banned_ips"] == ["185.19.40.144"]
         assert mock_ban.call_count == 1
 
+
+def test_ban_ip_cloudflare_account_and_multi_zone(tmp_path, test_db, sample_config):
+    from shsm.security.blocked import ban_ip_cloudflare
+
+    tok_file = tmp_path / "cf_token"
+    tok_file.write_text("cf-secret-token\n", encoding="utf-8")
+    sample_config.data["secrets"] = {"cloudflare_token_file": str(tok_file)}
+    sample_config.data["security"]["cloudflare_enabled"] = True
+    sample_config.data["security"]["cloudflare_token_file"] = str(tok_file)
+    sample_config.data["security"]["cloudflare_account_id"] = "acc-123"
+    sample_config.data["security"]["cloudflare_zone_ids"] = ["zone-a", "zone-b"]
+
+    ctx = Context(sample_config, test_db)
+    with patch("requests.post", return_value=MagicMock(status_code=200)) as mock_post:
+        ok, msg = ban_ip_cloudflare(ctx, "185.19.40.144", reason="XML-RPC probe")
+        assert ok is True
+        assert "account:acc-123" in msg
+        assert "zone:zone-a" in msg and "zone:zone-b" in msg
+        urls = [c.args[0] for c in mock_post.call_args_list]
+        assert "https://api.cloudflare.com/client/v4/accounts/acc-123/firewall/access_rules/rules" in urls
+        assert "https://api.cloudflare.com/client/v4/zones/zone-a/firewall/access_rules/rules" in urls
+        assert "https://api.cloudflare.com/client/v4/zones/zone-b/firewall/access_rules/rules" in urls
+
+
+def test_sync_cloudflare_waf_preserves_custom_rules():
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location("sync_cf_waf", str(Path("scripts/sync_cloudflare_waf.py")))
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    existing = [
+        {"description": "My Custom Allow Rule", "action": "skip", "expression": "ip.src eq 1.2.3.4"},
+        {"description": "[SHSM] Old Rule", "action": "block", "expression": "true"},
+    ]
+    merged = mod.merge_shsm_rules(existing, mod.SHSM_CUSTOM_RULES)
+    assert len(merged) == 3
+    assert merged[0]["description"] == "My Custom Allow Rule"
+    assert merged[1]["description"].startswith("[SHSM]")
+    assert merged[2]["description"].startswith("[SHSM]")
+
+
+

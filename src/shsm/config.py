@@ -310,7 +310,9 @@ DEFAULTS: Dict[str, Any] = {
         "bad_bot_user_agents": ["RiverBot", "KeenableBot", "Bytespider", "PetalBot"],
         "protect_cloudflare_ips": True, # Never block Cloudflare edge CIDRs in local firewall
         "cloudflare_enabled": False,
+        "cloudflare_account_id": "",
         "cloudflare_zone_id": "",
+        "cloudflare_zone_ids": [],
         "cloudflare_token_file": "/etc/shsm/secrets/cloudflare_token",
         "watch_interval_seconds": 10,
         "emergency_circuit_breaker": True,
